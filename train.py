@@ -8,35 +8,42 @@ from mpi4py import MPI
 from typing import List, Set, Dict, Tuple, Optional, Any, Union
 
 # Data cleaning and shard creating
-def clean_and_tokenize(text : str) -> str:
+#####################
+def clean_text(text : str) -> str:
 
-    """Remove all non-letter and whitespace chacters and contert to lowercase"""
-
+    # remove all non-letter and whitespace chacters and contert to lowercase
     text = re.sub(r'[^a-zA-Z\s]', '', str(text))
     return text.lower().split()
 
-def shard_data(filename : str, n_shards : int):
+def split_data_into_chunks(filename : str, n_shards : int):
 
-    # Read the original 2M dataset
-    # Column 0: Text, Column 1: Label [cite: 20]
+    # load the data --> amazon_reviews_2M.csv is the original. 
+    # amazon_reviews_small is a .iloc[:1000] subset of the original
+    # dataset_testing.csv is specified as in the task description .pdf
     df = pd.read_csv(filename, header=None)
     
-    # Split into equal chunks 
-    shards = np.array_split(df, n_shards)
+    # split into equal chunks
+    chunks = np.array_split(df, n_shards)
     
-    for i, shard in enumerate(shards):
-        # Save each shard with the expected suffix 
-        shard.to_csv(f"{filename}_{i}", index=False, header=False)
-        print(f"Created {filename}_{i} with {len(shard)} records.")
-
+    # save each chunk
+    for i, chunk in enumerate(chunks):
+        chunk.to_csv(f"{filename}_{i}", index = False, header = False)
+#####################
 
 # Trees
+#####################
 def calculate_gini(labels: List[int]) -> float:
 
-    """Calculates Gini impurity for a set of class labels[cite: 190]."""
+    '''
+    Calculates gini impurity 
+    For a set of items S with C distinct classes, where pi is the fraction of items belonging to class i:
+    Gini(S) = 1 - sum_{i=0}^{C-1} pi^2
+    '''
+
     if len(labels) == 0:
         return 0.0
-    counts = Counter(labels)
+    
+    counts = Counter(labels) # Counter is a Python built-in?
     total = len(labels)
     impurity = 1.0 - sum((count / total) ** 2 for count in counts.values())
     return impurity
@@ -48,22 +55,29 @@ def find_best_split(
     doc_word_sets: List[Set[int]], 
     epsilon: float = 1e-9) -> Tuple[Optional[int], float]:
 
-    """Finds the feature that maximizes Gain using weighted Gini impurity[cite: 193, 194]."""
+    """Finds the feature that maximizes Gain using weighted Gini impurity
+        Maximize Gain = Gini(S) - Gini_split.
+    """
+
     best_gain = -1.0
     best_feature = None
     parent_gini = calculate_gini(labels)
     n = len(labels)
     
     for feature_idx in features_to_check:
-        # Create masks relative to the CURRENT list of labels/docs
+        
         left_indices_in_batch = []
         right_indices_in_batch = []
         
         for i, doc_idx in enumerate(docs_indices):
             if feature_idx in doc_word_sets[doc_idx]:
-                right_indices_in_batch.append(i) # Feature Present -> Right [cite: 202]
+
+                # feature present to the right
+                right_indices_in_batch.append(i)
+
             else:
-                left_indices_in_batch.append(i)  # Feature Absent -> Left [cite: 202]
+                #feature absent to the left
+                left_indices_in_batch.append(i)
         
         if not left_indices_in_batch or not right_indices_in_batch:
             continue
@@ -74,7 +88,7 @@ def find_best_split(
         gini_split = (len(left_indices_in_batch) / n) * gini_left + (len(right_indices_in_batch) / n) * gini_right
         gain = parent_gini - gini_split
         
-        # Tie-breaking: keep current best if gain is same within epsilon 
+        # break the squarrels between undecided ties
         if gain > best_gain + epsilon:
             best_gain = gain
             best_feature = int(feature_idx)
@@ -90,28 +104,29 @@ def build_tree(
     vocab_list: List[str], 
     epsilon: float = 1e-9
 ) -> List[Any]:
-    """Traverses the tree in pre-order to build the recursive list structure[cite: 179, 199]."""
+    
+    """Traverses the tree to build the recursive list structure"""
     
     current_gini = calculate_gini(labels)
     
-    # Stopping criteria: depth 10, perfect Gini, or single class [cite: 185, 186]
+    # stopping ciretion are depth 10, perfect Gini, or one single class
     if depth >= 10 or current_gini < epsilon or len(set(labels)) == 1:
-        # Leaf node: [class_id] 
+
         majority_class = Counter(labels).most_common(1)[0][0]
         return [int(majority_class)]
 
-    # Select K = floor(sqrt(V)) features [cite: 180]
+    # K = sqrt(V) features
     K = int(np.floor(np.sqrt(total_features)))
-    feature_candidates = np.random.choice(total_features, size=K, replace=False)
+    feature_candidates = np.random.choice(total_features, size = K, replace = False)
 
     best_f_idx, best_gain = find_best_split(indices, labels, feature_candidates, doc_word_sets)
 
-    # Stop if no gain is found [cite: 187]
+    # stop for no gain
     if best_f_idx is None or best_gain < epsilon:
         majority_class = Counter(labels).most_common(1)[0][0]
         return [int(majority_class)]
 
-    # Partition indices for recursion
+    # partition indices for recursion
     left_indices_mask = []
     right_indices_mask = []
     for doc_idx in indices:
@@ -122,11 +137,10 @@ def build_tree(
             right_indices_mask.append(False)
             left_indices_mask.append(True)
 
-    # Convert masks to numpy arrays for easier sub-indexing
     left_mask = np.array(left_indices_mask)
     right_mask = np.array(right_indices_mask)
 
-    # Recursive subtrees [cite: 183]
+    # recursive trees
     left_child = build_tree(
         indices[left_mask], [labels[i] for i, m in enumerate(left_mask) if m], 
         depth + 1, doc_word_sets, total_features, vocab_list
@@ -136,8 +150,9 @@ def build_tree(
         depth + 1, doc_word_sets, total_features, vocab_list
     )
 
-    # Split node: [feature_name, left, right] [cite: 201]
+    # [feature_name, left, right] 
     return [vocab_list[best_f_idx], left_child, right_child]
+#####################
 
 def main():
 
@@ -154,69 +169,58 @@ def main():
             print('<n_trees> (T) --> Number of trees each of N workers gets')
         sys.exit(1)
 
-    # mpirun -n <workers> python train.py <dataset_path> <model_output> <n_trees> <seed> [cite: 74]
+    # mpirun -n <workers> python train.py <dataset_path> <model_output> <n_trees> <seed>
     dataset_path = sys.argv[1]
     model_output = sys.argv[2]
     n_trees = int(sys.argv[3])
     seed = int(sys.argv[4])
 
-    # 1. Load the specific shard for this rank [cite: 15, 78]
+    # get shard per rank
     local_shard = f"{dataset_path}_{rank}"
-    df = pd.read_csv(local_shard, header=None, names=['text', 'label']) #[cite: 20, 21]
+    df = pd.read_csv(local_shard, header = None, names=['text', 'label'])
 
-    # 2. Build local counts for the Global Vocabulary
     local_word_counts = Counter()
     tokenized_docs = []
     
     for doc in df['text']:
-        tokens = clean_and_tokenize(doc)
+        tokens = clean_text(doc)
         tokenized_docs.append(tokens)
         local_word_counts.update(tokens)
+ 
+    # dimension reduction
+    global_word_counts = comm.allreduce(local_word_counts, op = MPI.SUM)
 
-    # 3. Dimensionality Reduction: Collective Communication 
-    # Each worker sends its local counts to all others (Allreduce)
-    # Note: For 2M rows, a dictionary might be large; 
-    # MPI.SUM handles merging the Counters if passed correctly.
-    global_word_counts = comm.allreduce(local_word_counts, op=MPI.SUM)
-
-    # 4. Filter words appearing only once in the entire corpus 
+    # no single words allowed
     global_vocab = {word for word, count in global_word_counts.items() if count > 1}
     
-    # 5. Extract local vocabulary (words in this shard that exist in global_vocab) 
-    # Must be sorted alphabetically for the first line of the model file 
     local_vocab = sorted([word for word in local_word_counts if word in global_vocab])
 
-    # 6. Write the first line of the model file [cite: 51, 52]
+    # write the first line in the model_rank file
     model_file_name = f"{model_output}_{rank}"
     with open(model_file_name, 'w') as f:
-        # Space-separated local vocabulary 
         f.write(" ".join(local_vocab) + "\n")
 
     word_to_idx = {word: i for i, word in enumerate(local_vocab)}
     num_docs = len(df)
     num_features = len(local_vocab)
     
-    # Using a numpy boolean array for speed (size: D x V)
     doc_word_sets = []
     for tokens in tokenized_docs:
-        # Store indices of words present in this document
         indices = {word_to_idx[token] for token in tokens if token in word_to_idx}
         doc_word_sets.append(indices)
 
-    # 7. Training Loop for T trees [cite: 27, 30]
+    # training loop for T trees
     with open(model_file_name, 'a') as f:
         for i in range(n_trees):
-            # Seed requirement [cite: 31]
+            
+            # the seed requirement
             np.random.seed(seed * 1000 * rank + i)
             
-            # Bootstrap sampling [cite: 32]
+            # bootstrap sampling
             bootstrap_indices = np.random.choice(num_docs, size=num_docs, replace=True)
             sampled_labels = df['label'].iloc[bootstrap_indices].tolist()
-            
-            # Build tree
             tree = build_tree(bootstrap_indices, sampled_labels, 0, doc_word_sets, num_features, local_vocab)
             
-            # Save tree as recursive list [cite: 54]
             f.write(str(tree).replace(" ", "") + "\n")
 
 
